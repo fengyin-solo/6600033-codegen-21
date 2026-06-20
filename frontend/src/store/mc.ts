@@ -226,6 +226,88 @@ function gammaLn(x: number): number {
   return -tmp + Math.log(2.5066282746310005 * ser / x)
 }
 
+function precomputedPIResult(seed: number, iterations: number): MCResult {
+  let inside = 0
+  const samples: number[] = []
+  const convergence: number[] = []
+  let s = seed
+  function pseudoRandom() {
+    s = (s * 9301 + 49297) % 233280
+    return s / 233280
+  }
+  for (let i = 0; i < iterations; i++) {
+    const x = pseudoRandom() * 2 - 1, y = pseudoRandom() * 2 - 1
+    const hit = x * x + y * y <= 1 ? 1 : 0
+    inside += hit
+    samples.push(hit)
+    convergence.push((inside / (i + 1)) * 4)
+  }
+  const estimate = (inside / iterations) * 4
+  return { scenario: 'pi', iterations, estimate, trueValue: Math.PI, error: Math.abs(estimate - Math.PI), samples, convergence }
+}
+
+function precomputedOptionResult(seed: number, iterations: number, sigma: number): MCResult {
+  const S0 = 100, K = 105, r = 0.05, T = 1
+  let payoffSum = 0
+  const samples: number[] = []
+  const convergence: number[] = []
+  let s = seed
+  function normal() {
+    let u = 0, v = 0
+    while (u === 0) { s = (s * 9301 + 49297) % 233280; u = s / 233280 }
+    while (v === 0) { s = (s * 9301 + 49297) % 233280; v = s / 233280 }
+    return Math.sqrt(-2.0 * Math.log(u)) * Math.cos(2.0 * Math.PI * v)
+  }
+  for (let i = 0; i < iterations; i++) {
+    const ST = S0 * Math.exp((r - 0.5 * sigma * sigma) * T + sigma * Math.sqrt(T) * normal())
+    const p = Math.max(ST - K, 0)
+    payoffSum += p
+    samples.push(p)
+    if ((i + 1) % Math.max(1, Math.floor(iterations / 200)) === 0) {
+      convergence.push((payoffSum / (i + 1)) * Math.exp(-r * T))
+    }
+  }
+  return { scenario: 'option', iterations, estimate: (payoffSum / iterations) * Math.exp(-r * T), samples, convergence }
+}
+
+const SAMPLE_PI_EXPERIMENT: Experiment = {
+  id: 'demo-pi-exp',
+  name: 'π值估算精度对比实验',
+  description: '比较不同迭代次数对π值估算精度的影响',
+  problem: '如何通过增加迭代次数提高蒙特卡洛估算π值的精度？',
+  createdAt: Date.now(),
+  groups: [
+    { id: 'demo-pi-g1', name: '1000次迭代', scenarioId: 'pi', params: {}, iterations: 1000, color: GROUP_COLORS[0], result: precomputedPIResult(12345, 1000) },
+    { id: 'demo-pi-g2', name: '2000次迭代', scenarioId: 'pi', params: {}, iterations: 2000, color: GROUP_COLORS[1], result: precomputedPIResult(23456, 2000) },
+    { id: 'demo-pi-g3', name: '5000次迭代', scenarioId: 'pi', params: {}, iterations: 5000, color: GROUP_COLORS[2], result: precomputedPIResult(34567, 5000) }
+  ],
+  anovaResult: undefined
+}
+
+SAMPLE_PI_EXPERIMENT.anovaResult = (() => {
+  const samples = SAMPLE_PI_EXPERIMENT.groups.map(g => g.result!.samples.slice(0, 100))
+  return runANOVA(samples) || undefined
+})()
+
+const SAMPLE_OPTION_EXPERIMENT: Experiment = {
+  id: 'demo-option-exp',
+  name: '欧式期权定价波动率对比',
+  description: '测试不同波动率参数下的期权价格敏感性',
+  problem: '波动率σ如何影响欧式看涨期权的蒙特卡洛定价结果？',
+  createdAt: Date.now(),
+  groups: [
+    { id: 'demo-opt-g1', name: '低波动率 σ=0.1', scenarioId: 'option', params: { S0: 100, K: 105, r: 0.05, sigma: 0.1, T: 1 }, iterations: 2000, color: GROUP_COLORS[0], result: precomputedOptionResult(11111, 2000, 0.1) },
+    { id: 'demo-opt-g2', name: '中波动率 σ=0.2', scenarioId: 'option', params: { S0: 100, K: 105, r: 0.05, sigma: 0.2, T: 1 }, iterations: 2000, color: GROUP_COLORS[1], result: precomputedOptionResult(22222, 2000, 0.2) },
+    { id: 'demo-opt-g3', name: '高波动率 σ=0.3', scenarioId: 'option', params: { S0: 100, K: 105, r: 0.05, sigma: 0.3, T: 1 }, iterations: 2000, color: GROUP_COLORS[2], result: precomputedOptionResult(33333, 2000, 0.3) }
+  ],
+  anovaResult: undefined
+}
+
+SAMPLE_OPTION_EXPERIMENT.anovaResult = (() => {
+  const samples = SAMPLE_OPTION_EXPERIMENT.groups.map(g => g.result!.samples.slice(0, 100))
+  return runANOVA(samples) || undefined
+})()
+
 export const useMCStore = defineStore('mc', () => {
   const currentScenario = ref<MCScenario>(SCENARIOS[0])
   const iterations = ref(1000)
@@ -233,21 +315,8 @@ export const useMCStore = defineStore('mc', () => {
   const testResult = ref<HypTestResult | null>(null)
   const isRunning = ref(false)
 
-  const experiments = ref<Experiment[]>([
-    {
-      id: generateId(),
-      name: 'π值估算精度对比实验',
-      description: '比较不同迭代次数对π值估算精度的影响',
-      problem: '如何通过增加迭代次数提高蒙特卡洛估算π值的精度？',
-      createdAt: Date.now(),
-      groups: [
-        { id: generateId(), name: '1000次迭代', scenarioId: 'pi', params: {}, iterations: 1000, color: GROUP_COLORS[0] },
-        { id: generateId(), name: '2000次迭代', scenarioId: 'pi', params: {}, iterations: 2000, color: GROUP_COLORS[1] },
-        { id: generateId(), name: '5000次迭代', scenarioId: 'pi', params: {}, iterations: 5000, color: GROUP_COLORS[2] }
-      ]
-    }
-  ])
-  const currentExperiment = ref<Experiment | null>(null)
+  const experiments = ref<Experiment[]>([SAMPLE_PI_EXPERIMENT, SAMPLE_OPTION_EXPERIMENT])
+  const currentExperiment = ref<Experiment | null>(SAMPLE_PI_EXPERIMENT)
   const isRunningBatch = ref(false)
 
   function runSimulation() {
@@ -385,7 +454,8 @@ export const useMCStore = defineStore('mc', () => {
     const completedGroups = exp.groups.filter(g => g.result)
     if (completedGroups.length >= 3) {
       const samples = completedGroups.map(g => g.result!.samples.slice(0, 100))
-      exp.anovaResult = runANOVA(samples)
+      const anova = runANOVA(samples)
+      if (anova) exp.anovaResult = anova
     }
 
     if (currentExperiment.value?.id === expId) {

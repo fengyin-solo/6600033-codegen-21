@@ -140,7 +140,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, nextTick } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import * as echarts from 'echarts'
 import { useMCStore, SCENARIOS, ExperimentGroup } from '../store/mc'
 
@@ -194,12 +194,6 @@ function getErrorClass(error: number | undefined): string {
   if (error < 0.01) return 'text-green-400'
   if (error < 0.05) return 'text-yellow-400'
   return 'text-red-400'
-}
-
-function initCharts() {
-  if (convCompareRef.value) convChart = echarts.init(convCompareRef.value, 'dark')
-  if (estimateRef.value) estChart = echarts.init(estimateRef.value, 'dark')
-  if (errorRef.value) errChart = echarts.init(errorRef.value, 'dark')
 }
 
 function updateCharts() {
@@ -272,50 +266,55 @@ function updateCharts() {
   }
 }
 
-let lastGroupCount = 0
+function safeInitChart(refEl: HTMLDivElement | null): echarts.ECharts | null {
+  if (!refEl) return null
+  const existing = echarts.getInstanceByDom(refEl)
+  if (existing) return existing
+  return echarts.init(refEl, 'dark')
+}
+
+function initCharts() {
+  convChart = safeInitChart(convCompareRef.value)
+  estChart = safeInitChart(estimateRef.value)
+  errChart = safeInitChart(errorRef.value)
+}
+
+function disposeCharts() {
+  convChart?.dispose()
+  estChart?.dispose()
+  errChart?.dispose()
+  convChart = null
+  estChart = null
+  errChart = null
+}
 
 function tryInitAndUpdate() {
   if (!exp.value || completedGroups.value.length === 0) return
   nextTick(() => {
-    if (!convChart || !estChart) {
-      initCharts()
-    }
+    initCharts()
     nextTick(() => updateCharts())
   })
 }
 
-watch(() => exp.value, () => {
-  lastGroupCount = 0
+watch(() => exp.value?.groups, () => {
   tryInitAndUpdate()
 }, { deep: true })
 
-watch(() => completedGroups.value.length, (newCount) => {
-  if (newCount > 0 && lastGroupCount === 0) {
-    convChart = null
-    estChart = null
-    errChart = null
-    tryInitAndUpdate()
-  } else if (newCount > 0) {
-    tryInitAndUpdate()
-  }
-  lastGroupCount = newCount
-})
-
 watch(() => props.experimentId, () => {
-  convChart = null
-  estChart = null
-  errChart = null
-  lastGroupCount = 0
+  disposeCharts()
   nextTick(() => tryInitAndUpdate())
 })
 
 onMounted(() => {
-  lastGroupCount = completedGroups.value.length
   tryInitAndUpdate()
   window.addEventListener('resize', () => {
     convChart?.resize()
     estChart?.resize()
     errChart?.resize()
   })
+})
+
+onBeforeUnmount(() => {
+  disposeCharts()
 })
 </script>
