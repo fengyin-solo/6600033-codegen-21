@@ -28,6 +28,40 @@ export interface HypTestResult {
   df?: number
 }
 
+export interface ExperimentGroup {
+  id: string
+  name: string
+  scenarioId: string
+  params: Record<string, number>
+  iterations: number
+  color: string
+  result?: MCResult
+}
+
+export interface Experiment {
+  id: string
+  name: string
+  description: string
+  problem: string
+  createdAt: number
+  groups: ExperimentGroup[]
+  anovaResult?: AnovaResult
+}
+
+export interface AnovaResult {
+  testType: string
+  fStatistic: number
+  pValue: number
+  significant: boolean
+  alpha: number
+  dfBetween: number
+  dfWithin: number
+  ssBetween: number
+  ssWithin: number
+  msBetween: number
+  msWithin: number
+}
+
 function normalRandom(): number {
   let u = 0, v = 0
   while (u === 0) u = Math.random()
@@ -106,12 +140,115 @@ export const SCENARIOS: MCScenario[] = [
   { id: 'gambler', name: '赌徒破产', description: '不利赌局下资金耗尽概率估算', params: { p: 0.45, bankroll: 50, goal: 100 }, category: '概率' }
 ]
 
+const GROUP_COLORS = ['#06b6d4', '#8b5cf6', '#f59e0b', '#10b981', '#ef4444', '#ec4899', '#6366f1', '#84cc16']
+
+function generateId(): string {
+  return Date.now().toString(36) + Math.random().toString(36).substr(2)
+}
+
+function runANOVA(groups: number[][]): AnovaResult | null {
+  const k = groups.length
+  if (k < 3) return null
+  const allData = groups.flat()
+  const N = allData.length
+  const grandMean = allData.reduce((a, b) => a + b, 0) / N
+
+  let ssBetween = 0, ssWithin = 0
+  const groupMeans = groups.map(g => g.reduce((a, b) => a + b, 0) / g.length)
+
+  for (let i = 0; i < k; i++) {
+    const group = groups[i]
+    const mean = groupMeans[i]
+    ssBetween += group.length * (mean - grandMean) ** 2
+    for (const x of group) {
+      ssWithin += (x - mean) ** 2
+    }
+  }
+
+  const dfBetween = k - 1
+  const dfWithin = N - k
+  const msBetween = ssBetween / dfBetween
+  const msWithin = ssWithin / dfWithin
+  const fStatistic = msBetween / msWithin
+
+  const pValue = fDistributionCDF(fStatistic, dfBetween, dfWithin)
+  const significant = pValue < 0.05
+
+  return {
+    testType: '单因素方差分析 (One-way ANOVA)',
+    fStatistic: Math.round(fStatistic * 1000) / 1000,
+    pValue: Math.round(pValue * 10000) / 10000,
+    significant,
+    alpha: 0.05,
+    dfBetween,
+    dfWithin,
+    ssBetween: Math.round(ssBetween * 1000) / 1000,
+    ssWithin: Math.round(ssWithin * 1000) / 1000,
+    msBetween: Math.round(msBetween * 1000) / 1000,
+    msWithin: Math.round(msWithin * 1000) / 1000
+  }
+}
+
+function fDistributionCDF(f: number, d1: number, d2: number): number {
+  if (f <= 0) return 1
+  const x = (d1 * f) / (d1 * f + d2)
+  return 1 - regularizedIncompleteBeta(x, d1 / 2, d2 / 2)
+}
+
+function regularizedIncompleteBeta(x: number, a: number, b: number): number {
+  const bt = x === 0 || x === 1 ? 0 : Math.exp(gammaLn(a + b) - gammaLn(a) - gammaLn(b) + a * Math.log(x) + b * Math.log(1 - x))
+  if (x < (a + 1) / (a + b + 2)) {
+    return bt * betaCF(x, a, b) / a
+  } else {
+    return 1 - bt * betaCF(1 - x, b, a) / b
+  }
+}
+
+function betaCF(x: number, a: number, b: number): number {
+  const maxIter = 200, eps = 3e-7
+  let qab = a + b, qap = a + 1, qam = a - 1
+  let c = 1, d = 1 - qab * x / qap, h = d
+  for (let i = 1; i <= maxIter; i++) {
+    const m = i, t1 = m * (b - m) * x / ((qam + 2 * m) * (a + 2 * m))
+    d = 1 / (1 + t1 * d), c = 1 + t1 / c, h *= d * c
+    const t2 = -(a + m) * (qab + m) * x / ((a + 2 * m) * (qap + 2 * m))
+    d = 1 / (1 + t2 * d), c = 1 + t2 / c, h *= d * c
+    if (Math.abs(1 - d * c) < eps) break
+  }
+  return h
+}
+
+function gammaLn(x: number): number {
+  const cof = [76.18009172947146, -86.50532032941677, 24.01409824083091, -1.231739572450155, 0.1208650973866179e-2, -0.5395239384953e-5]
+  let y = x, tmp = x + 5.5, ser = 1.000000000190015
+  tmp -= (x + 0.5) * Math.log(tmp)
+  for (let j = 0; j < 6; j++) ser += cof[j] / ++y
+  return -tmp + Math.log(2.5066282746310005 * ser / x)
+}
+
 export const useMCStore = defineStore('mc', () => {
   const currentScenario = ref<MCScenario>(SCENARIOS[0])
   const iterations = ref(1000)
   const result = ref<MCResult | null>(null)
   const testResult = ref<HypTestResult | null>(null)
   const isRunning = ref(false)
+
+  const experiments = ref<Experiment[]>([
+    {
+      id: generateId(),
+      name: 'π值估算精度对比实验',
+      description: '比较不同迭代次数对π值估算精度的影响',
+      problem: '如何通过增加迭代次数提高蒙特卡洛估算π值的精度？',
+      createdAt: Date.now(),
+      groups: [
+        { id: generateId(), name: '1000次迭代', scenarioId: 'pi', params: {}, iterations: 1000, color: GROUP_COLORS[0] },
+        { id: generateId(), name: '2000次迭代', scenarioId: 'pi', params: {}, iterations: 2000, color: GROUP_COLORS[1] },
+        { id: generateId(), name: '5000次迭代', scenarioId: 'pi', params: {}, iterations: 5000, color: GROUP_COLORS[2] }
+      ]
+    }
+  ])
+  const currentExperiment = ref<Experiment | null>(null)
+  const isRunningBatch = ref(false)
 
   function runSimulation() {
     isRunning.value = true
@@ -148,5 +285,121 @@ export const useMCStore = defineStore('mc', () => {
     return { xAxis: Array.from({ length: bins }, (_, i) => Math.round((mn + i * bs) * 100) / 100), data: counts }
   })
 
-  return { currentScenario, iterations, result, testResult, isRunning, convergenceData, histogramData, runSimulation, runTest, setScenario }
+  function createExperiment(name: string, description: string, problem: string) {
+    const exp: Experiment = {
+      id: generateId(),
+      name,
+      description,
+      problem,
+      createdAt: Date.now(),
+      groups: []
+    }
+    experiments.value.push(exp)
+    return exp
+  }
+
+  function updateExperiment(id: string, updates: Partial<Experiment>) {
+    const idx = experiments.value.findIndex(e => e.id === id)
+    if (idx >= 0) {
+      experiments.value[idx] = { ...experiments.value[idx], ...updates }
+      if (currentExperiment.value?.id === id) {
+        currentExperiment.value = experiments.value[idx]
+      }
+    }
+  }
+
+  function deleteExperiment(id: string) {
+    const idx = experiments.value.findIndex(e => e.id === id)
+    if (idx >= 0) {
+      experiments.value.splice(idx, 1)
+      if (currentExperiment.value?.id === id) {
+        currentExperiment.value = null
+      }
+    }
+  }
+
+  function setCurrentExperiment(exp: Experiment | null) {
+    currentExperiment.value = exp
+  }
+
+  function addGroup(expId: string, name: string, scenarioId: string, params: Record<string, number>, iterations: number) {
+    const exp = experiments.value.find(e => e.id === expId)
+    if (!exp) return
+    const color = GROUP_COLORS[exp.groups.length % GROUP_COLORS.length]
+    const group: ExperimentGroup = {
+      id: generateId(),
+      name,
+      scenarioId,
+      params,
+      iterations,
+      color
+    }
+    exp.groups.push(group)
+    if (currentExperiment.value?.id === expId) {
+      currentExperiment.value = { ...exp }
+    }
+    return group
+  }
+
+  function updateGroup(expId: string, groupId: string, updates: Partial<ExperimentGroup>) {
+    const exp = experiments.value.find(e => e.id === expId)
+    if (!exp) return
+    const idx = exp.groups.findIndex(g => g.id === groupId)
+    if (idx >= 0) {
+      exp.groups[idx] = { ...exp.groups[idx], ...updates }
+      if (currentExperiment.value?.id === expId) {
+        currentExperiment.value = { ...exp }
+      }
+    }
+  }
+
+  function deleteGroup(expId: string, groupId: string) {
+    const exp = experiments.value.find(e => e.id === expId)
+    if (!exp) return
+    const idx = exp.groups.findIndex(g => g.id === groupId)
+    if (idx >= 0) {
+      exp.groups.splice(idx, 1)
+      exp.groups.forEach((g, i) => { g.color = GROUP_COLORS[i % GROUP_COLORS.length] })
+      if (currentExperiment.value?.id === expId) {
+        currentExperiment.value = { ...exp }
+      }
+    }
+  }
+
+  async function runBatchSimulation(expId: string) {
+    const exp = experiments.value.find(e => e.id === expId)
+    if (!exp || exp.groups.length === 0) return
+
+    isRunningBatch.value = true
+    for (const group of exp.groups) {
+      const scenario = SCENARIOS.find(s => s.id === group.scenarioId)
+      if (scenario) {
+        const mergedParams = { ...scenario.params, ...group.params }
+        const fullScenario = { ...scenario, params: mergedParams }
+        const result = runMC(fullScenario, group.iterations)
+        group.result = result
+      }
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+
+    const completedGroups = exp.groups.filter(g => g.result)
+    if (completedGroups.length >= 3) {
+      const samples = completedGroups.map(g => g.result!.samples.slice(0, 100))
+      exp.anovaResult = runANOVA(samples)
+    }
+
+    if (currentExperiment.value?.id === expId) {
+      currentExperiment.value = { ...exp }
+    }
+    isRunningBatch.value = false
+  }
+
+  return {
+    currentScenario, iterations, result, testResult, isRunning,
+    experiments, currentExperiment, isRunningBatch,
+    convergenceData, histogramData,
+    runSimulation, runTest, setScenario,
+    createExperiment, updateExperiment, deleteExperiment, setCurrentExperiment,
+    addGroup, updateGroup, deleteGroup, runBatchSimulation
+  }
 })

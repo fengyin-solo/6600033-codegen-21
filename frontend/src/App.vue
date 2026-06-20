@@ -1,10 +1,19 @@
 <template>
   <div class="min-h-screen bg-slate-900 text-slate-200">
     <header class="border-b border-slate-700 px-6 py-4">
-      <h1 class="text-2xl font-bold text-cyan-400">蒙特卡洛模拟与统计假设检验平台</h1>
-      <p class="text-sm text-slate-500 mt-1">随机采样模拟 · 6种MC场景 · 假设检验 · 置信区间可视化</p>
+      <div class="flex items-center justify-between">
+        <div>
+          <h1 class="text-2xl font-bold text-cyan-400">蒙特卡洛模拟与统计假设检验平台</h1>
+          <p class="text-sm text-slate-500 mt-1">随机采样模拟 · 6种MC场景 · 假设检验 · 实验对照 · 置信区间可视化</p>
+        </div>
+        <div class="flex bg-slate-800 rounded-lg p-1 border border-slate-700">
+          <button @click="activeTab = 'single'" :class="['px-4 py-2 rounded text-sm font-medium transition-all', activeTab === 'single' ? 'bg-cyan-600 text-white' : 'text-slate-400 hover:text-slate-200']">单场景模拟</button>
+          <button @click="activeTab = 'experiment'" :class="['px-4 py-2 rounded text-sm font-medium transition-all', activeTab === 'experiment' ? 'bg-purple-600 text-white' : 'text-slate-400 hover:text-slate-200']">实验对照管理</button>
+        </div>
+      </div>
     </header>
-    <div class="flex flex-col lg:flex-row gap-4 p-4">
+
+    <div v-if="activeTab === 'single'" class="flex flex-col lg:flex-row gap-4 p-4">
       <div class="lg:w-1/4 space-y-4">
         <div class="bg-slate-800 rounded-lg p-4 border border-slate-700">
           <h3 class="text-sm font-bold text-slate-400 mb-3">模拟场景</h3>
@@ -65,6 +74,16 @@
         </div>
       </div>
     </div>
+
+    <div v-else class="flex flex-col lg:flex-row gap-4 p-4">
+      <div class="lg:w-1/4 space-y-4">
+        <ExperimentManager />
+        <GroupManager :experimentId="store.currentExperiment?.id || null" />
+      </div>
+      <div class="lg:w-3/4">
+        <ExperimentComparison :experimentId="store.currentExperiment?.id || null" />
+      </div>
+    </div>
   </div>
 </template>
 
@@ -72,8 +91,12 @@
 import { ref, watch, onMounted } from 'vue'
 import * as echarts from 'echarts'
 import { useMCStore, SCENARIOS } from './store/mc'
+import ExperimentManager from './components/ExperimentManager.vue'
+import GroupManager from './components/GroupManager.vue'
+import ExperimentComparison from './components/ExperimentComparison.vue'
 
 const store = useMCStore()
+const activeTab = ref<'single' | 'experiment'>('experiment')
 const convergenceRef = ref<HTMLDivElement | null>(null)
 const histogramRef = ref<HTMLDivElement | null>(null)
 const group1Input = ref('5.1,4.8,5.3,4.9,5.2,5.0,4.7,5.1,5.4,4.8')
@@ -115,6 +138,10 @@ function runTest() {
   if (g1.length > 1 && g2.length > 1) store.runTest(g1, g2)
 }
 
-onMounted(() => { initCharts(); store.runSimulation() })
+onMounted(() => {
+  initCharts()
+  store.runSimulation()
+})
+
 watch(() => store.result, () => updateCharts(), { deep: true })
 </script>
